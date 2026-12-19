@@ -1,0 +1,23 @@
+# Local/dev stack, all self-hosted. Passwords come from your shell or a .env next to this file — none are stored here.
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: advocate, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}", POSTGRES_DB: advocate }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment: { RABBITMQ_DEFAULT_USER: advocate, RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}" }
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment: { MINIO_ROOT_USER: "${S3_ACCESS_KEY:?set S3_ACCESS_KEY}", MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:?set S3_SECRET_KEY}", MINIO_API_CORS_ALLOW_ORIGIN: "${CORS_ORIGINS:-http://localhost:3000}" }
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: [miniodata:/data]
+  minio-init:   # creates the PRIVATE bucket once, then exits
+    image: minio/mc
+    depends_on: [minio]
+    environment: { S3_ACCESS_KEY: "${S3_ACCESS_KEY}", S3_SECRET_KEY: "${S3_SECRET_KEY}", S3_BUCKET: "${S3_BUCKET:-advocate-private}" }
+    entrypoint: ["/bin/sh", "-c", "sleep 3 && mc alias set local http://minio:9000 $$S3_ACCESS_KEY $$S3_SECRET_KEY && mc mb --ignore-existing local/$$S3_BUCKET && mc anonymous set none local/$$S3_BUCKET"]
+volumes: { pgdata: {}, miniodata: {} }

@@ -1,0 +1,283 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  ADVOCATE
+  STUDENT
+  USER
+}
+
+enum RequestStatus {
+  NEW
+  CONTACTED
+  SCHEDULED
+  CLOSED
+}
+
+enum ContactMethod {
+  PHONE
+  EMAIL
+  WHATSAPP
+}
+
+enum AuthTokenType {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+}
+
+enum PostStatus {
+  DRAFT
+  PUBLISHED
+}
+
+model User {
+  id            String   @id @default(uuid())
+  name          String
+  email         String   @unique
+  passwordHash  String
+  role          Role     @default(USER)
+  emailVerified Boolean  @default(false)
+  locale        String   @default("en")
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  refreshTokens RefreshToken[]
+  authTokens    AuthToken[]
+  notifications Notification[]
+  preferences   NotificationPreference?
+  pushSubs      PushSubscription[]
+  enrollments   Enrollment[]
+  files         FileObject[]
+  @@index([role])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  familyId  String
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+  @@index([familyId])
+}
+
+model AuthToken {
+  id        String        @id @default(uuid())
+  userId    String
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, type])
+}
+
+model PracticeArea {
+  id          String   @id @default(uuid())
+  slug        String   @unique
+  icon        String
+  titleEn     String
+  titleHi     String
+  summaryEn   String
+  summaryHi   String
+  bodyEn      String   @default("")
+  bodyHi      String   @default("")
+  imageUrl    String?
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model BlogCategory {
+  id     String     @id @default(uuid())
+  slug   String     @unique
+  nameEn String
+  nameHi String
+  posts  BlogPost[]
+}
+
+model BlogPost {
+  id             String       @id @default(uuid())
+  slug           String       @unique
+  categoryId     String
+  titleEn        String
+  titleHi        String
+  excerptEn      String
+  excerptHi      String
+  bodyEn         String[]
+  bodyHi         String[]
+  authorName     String
+  authorTitleEn  String
+  authorTitleHi  String
+  readingMinutes Int
+  coverUrl       String?
+  status         PostStatus   @default(DRAFT)
+  publishedAt    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  category       BlogCategory @relation(fields: [categoryId], references: [id])
+  @@index([status, publishedAt])
+}
+
+model ConsultationRequest {
+  id            String        @id @default(uuid())
+  name          String
+  phoneE164     String
+  email         String
+  issue         String
+  description   String
+  contactMethod ContactMethod
+  consentAt     DateTime
+  policyVersion String
+  status        RequestStatus @default(NEW)
+  adminNotes    String?
+  userId        String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  @@index([status, createdAt])
+}
+
+model LegalQuery {
+  id            String        @id @default(uuid())
+  name          String
+  email         String
+  phoneE164     String?
+  issue         String
+  question      String
+  consentAt     DateTime
+  policyVersion String
+  uploadTokenHash      String?
+  uploadTokenExpiresAt DateTime?
+  status        RequestStatus @default(NEW)
+  adminNotes    String?
+  userId        String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  files         FileObject[]
+  @@index([status, createdAt])
+}
+
+model FileObject {
+  id           String      @id @default(uuid())
+  ownerId      String?
+  queryId      String?
+  storageKey   String      @unique
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  uploaded     Boolean     @default(false)
+  createdAt    DateTime    @default(now())
+  owner        User?       @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  query        LegalQuery? @relation(fields: [queryId], references: [id], onDelete: SetNull)
+}
+
+model NotificationPreference {
+  userId          String  @id
+  webPush         Boolean @default(false)
+  email           Boolean @default(true)
+  newConsultation Boolean @default(true)
+  statusUpdates   Boolean @default(true)
+  newContent      Boolean @default(false)
+  user            User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  type      String
+  titleEn   String
+  titleHi   String
+  bodyEn    String
+  bodyHi    String
+  url       String?
+  dedupeKey String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([userId, dedupeKey])
+  @@index([userId, readAt])
+}
+
+model PushSubscription {
+  id           String   @id @default(uuid())
+  userId       String
+  endpoint     String   @unique
+  p256dh       String
+  auth         String
+  userAgent    String?
+  failureCount Int      @default(0)
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model Course {
+  id            String       @id @default(uuid())
+  slug          String       @unique
+  titleEn       String
+  titleHi       String
+  descriptionEn String
+  descriptionHi String
+  isPublished   Boolean      @default(false)
+  priceMinor    Int? // payments NOT implemented until the provider is confirmed
+  createdAt     DateTime     @default(now())
+  lessons       Lesson[]
+  enrollments   Enrollment[]
+}
+
+model Lesson {
+  id          String    @id @default(uuid())
+  courseId    String
+  position    Int
+  titleEn     String
+  titleHi     String
+  kind        String    @default("RECORDED") // RECORDED | LIVE
+  videoKey    String?
+  startsAt    DateTime?
+  durationMin Int?
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  @@unique([courseId, position])
+}
+
+model Enrollment {
+  id                 String   @id @default(uuid())
+  userId             String
+  courseId           String
+  completedLessonIds String[]
+  createdAt          DateTime @default(now())
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course             Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  @@unique([userId, courseId])
+}
+
+/// Admin-editable site content. key is one of: settings, home, about, privacy, terms, disclaimer. value = bilingual JSON.
+model SiteContent {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model FaqItem {
+  id          String   @id @default(uuid())
+  questionEn  String
+  questionHi  String
+  answerEn    String
+  answerHi    String
+  imageUrl    String?
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
