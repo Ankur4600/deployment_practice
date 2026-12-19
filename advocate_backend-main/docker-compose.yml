@@ -1,23 +1,108 @@
-# Local/dev stack, all self-hosted. Passwords come from your shell or a .env next to this file — none are stored here.
+# Production stack for EC2. Lives in ~/advocate on the server (NOT inside the backend/frontend repos).
+# Only Caddy publishes ports (80/443). Postgres, MinIO, backend and frontend stay on the private Docker network.
 services:
   postgres:
-    image: postgres:16
-    environment: { POSTGRES_USER: advocate, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}", POSTGRES_DB: advocate }
-    ports: ["127.0.0.1:5432:5432"]
-    volumes: [pgdata:/var/lib/postgresql/data]
-  rabbitmq:
-    image: rabbitmq:3.13-management
-    environment: { RABBITMQ_DEFAULT_USER: advocate, RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}" }
-    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: advocate
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: advocate
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U advocate -d advocate"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # NOTE: MinIO Inc. removed minio/minio and minio/mc from Docker Hub (Sep 2026) and gated quay.io too.
+  # pgsty/silo is a maintained drop-in fork: same S3 API, same MINIO_* variables, same ports.
   minio:
-    image: minio/minio
+    image: pgsty/silo:latest
+    restart: unless-stopped
     command: server /data --console-address ":9001"
-    environment: { MINIO_ROOT_USER: "${S3_ACCESS_KEY:?set S3_ACCESS_KEY}", MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:?set S3_SECRET_KEY}", MINIO_API_CORS_ALLOW_ORIGIN: "${CORS_ORIGINS:-http://localhost:3000}" }
-    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
-    volumes: [miniodata:/data]
-  minio-init:   # creates the PRIVATE bucket once, then exits
-    image: minio/mc
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+      # Browser uploads documents straight to the object store (presigned URL), so it must allow the website origin.
+      MINIO_API_CORS_ALLOW_ORIGIN: https://${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+    volumes:
+      - miniodata:/data
+
+  minio-init:   # creates the PRIVATE bucket once (retries until storage is up), then exits
+    image: amazon/aws-cli
+    restart: "no"
     depends_on: [minio]
-    environment: { S3_ACCESS_KEY: "${S3_ACCESS_KEY}", S3_SECRET_KEY: "${S3_SECRET_KEY}", S3_BUCKET: "${S3_BUCKET:-advocate-private}" }
-    entrypoint: ["/bin/sh", "-c", "sleep 3 && mc alias set local http://minio:9000 $$S3_ACCESS_KEY $$S3_SECRET_KEY && mc mb --ignore-existing local/$$S3_BUCKET && mc anonymous set none local/$$S3_BUCKET"]
-volumes: { pgdata: {}, miniodata: {} }
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-advocate-private}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          aws --endpoint-url http://minio:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null && echo "bucket ready" && exit 0
+          aws --endpoint-url http://minio:9000 s3 mb "s3://$$S3_BUCKET" && echo "bucket created" && exit 0
+          sleep 3
+        done
+        echo "could not create bucket" && exit 1
+
+  backend:
+    image: ghcr.io/${GHCR_OWNER:?set GHCR_OWNER in .env}/advocate-backend:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://advocate:${POSTGRES_PASSWORD}@postgres:5432/advocate?schema=public
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in .env}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      CORS_ORIGINS: https://${SITE_ADDRESS}
+      COOKIE_DOMAIN: ""
+      UPLOAD_DIR: /data/uploads
+      S3_ENDPOINT: http://minio:9000
+      S3_PUBLIC_ENDPOINT: https://files.${SITE_ADDRESS}
+      S3_REGION: us-east-1
+      S3_BUCKET: ${S3_BUCKET:-advocate-private}
+      S3_FORCE_PATH_STYLE: "true"
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    volumes:
+      - uploads:/data/uploads
+
+  frontend:
+    image: ghcr.io/${GHCR_OWNER}/advocate-frontend:latest
+    restart: unless-stopped
+    depends_on: [backend]
+    environment:
+      # Server Components call the API over the private Docker network (browsers use the public URL baked at build time).
+      INTERNAL_API_BASE_URL: http://backend:4000/api/v1
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [frontend, backend]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      FILES_ADDRESS: files.${SITE_ADDRESS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  miniodata:
+  uploads:
+  caddy_data:
+  caddy_config:
