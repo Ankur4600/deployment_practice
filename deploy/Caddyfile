@@ -1,0 +1,19 @@
+# Caddy = reverse proxy (same job as nginx) + automatic HTTPS certificates.
+{$SITE_ADDRESS} {
+	encode gzip zstd
+
+	# API (NestJS has global prefix /api/v1, so the path is passed through unchanged)
+	handle /api/* {
+		reverse_proxy backend:4000
+	}
+
+	# Everything else = website (Next.js)
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
+
+# Private document storage. The browser uploads/downloads via short-lived signed URLs on this host.
+{$FILES_ADDRESS} {
+	reverse_proxy minio:9000
+}
