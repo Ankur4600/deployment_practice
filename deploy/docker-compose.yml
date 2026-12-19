@@ -16,27 +16,38 @@ services:
       timeout: 3s
       retries: 10
 
+  # NOTE: MinIO Inc. removed minio/minio and minio/mc from Docker Hub (Sep 2026) and gated quay.io too.
+  # pgsty/silo is a maintained drop-in fork: same S3 API, same MINIO_* variables, same ports.
   minio:
-    image: minio/minio
+    image: pgsty/silo:latest
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
-      # Browser uploads documents straight to MinIO (presigned URL), so MinIO must allow the website origin.
+      # Browser uploads documents straight to the object store (presigned URL), so it must allow the website origin.
       MINIO_API_CORS_ALLOW_ORIGIN: https://${SITE_ADDRESS:?set SITE_ADDRESS in .env}
     volumes:
       - miniodata:/data
 
-  minio-init:   # creates the PRIVATE bucket once, then exits
-    image: minio/mc
+  minio-init:   # creates the PRIVATE bucket once (retries until storage is up), then exits
+    image: amazon/aws-cli
     restart: "no"
     depends_on: [minio]
     environment:
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
-      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
       S3_BUCKET: ${S3_BUCKET:-advocate-private}
-    entrypoint: ["/bin/sh", "-c", "sleep 5 && mc alias set local http://minio:9000 $$S3_ACCESS_KEY $$S3_SECRET_KEY && mc mb --ignore-existing local/$$S3_BUCKET && mc anonymous set none local/$$S3_BUCKET"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+          aws --endpoint-url http://minio:9000 s3api head-bucket --bucket "$$S3_BUCKET" 2>/dev/null && echo "bucket ready" && exit 0
+          aws --endpoint-url http://minio:9000 s3 mb "s3://$$S3_BUCKET" && echo "bucket created" && exit 0
+          sleep 3
+        done
+        echo "could not create bucket" && exit 1
 
   backend:
     image: ghcr.io/${GHCR_OWNER:?set GHCR_OWNER in .env}/advocate-backend:latest
